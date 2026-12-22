@@ -1,19 +1,33 @@
 {
   "name": "nightfall-protocol",
-  "version": "1.2.1",
-  "description": "A single-file Three.js first-person shooter with a six-mission campaign and fully procedural assets.",
+  "version": "2.0.0",
+  "description": "Nightfall Protocol II: Undertow — a single-file procedural Three.js FPS with six signature mission mechanics, enemy roles and a boss finale.",
   "type": "module",
   "scripts": {
     "build": "node build.mjs",
-    "serve": "python3 -m http.server 8080"
+    "serve": "python3 -m http.server 8080",
+    "test": "npm run test:smoke && npm run test:baseline && npm run test:mechanics",
+    "test:smoke": "node tests/smoke-v2.mjs",
+    "test:mechanics": "node tests/mechanics-v2.mjs",
+    "test:shots": "node tests/screenshots-v2.mjs",
+    "test:baseline": "node tests/baseline-v2.mjs",
+    "test:zip": "node tests/offline-zip.mjs"
   },
-  "keywords": ["threejs", "webgl", "fps", "game", "single-file", "procedural"],
+  "keywords": [
+    "threejs",
+    "webgl",
+    "fps",
+    "game",
+    "single-file",
+    "procedural"
+  ],
   "author": "yizhi-shi",
   "license": "MIT",
   "dependencies": {
     "three": "^0.160.1"
   },
   "devDependencies": {
-    "esbuild": "^0.25.9"
+    "esbuild": "^0.25.9",
+    "playwright-core": "^1.66.1"
   }
 }

@@ -23,6 +23,34 @@ function raySphere(origin, dir, center, radius) {
 
 /* ------------------------------------------------------------------ */
 
+export const ENEMY_ROLES = {
+  grunt: {
+    label: '哨兵', hp: 100, speed: 2.35, damage: 7, accuracy: 0.46, vision: 27, scale: 1.0,
+    preferredFar: 15, preferredNear: 6.5, burst: 3, burstGap: 0.13, aimDelay: 1.5, aimJitter: 1.1,
+    accent: 0xff334d, eye: 0xff4a5f, muzzle: 0xffb15c, armor: 0x424b4e, plate: 0x687376,
+  },
+  skirmisher: {
+    label: '突袭者', hp: 78, speed: 3.1, damage: 6, accuracy: 0.5, vision: 25, scale: 0.93,
+    preferredFar: 10, preferredNear: 4.2, burst: 4, burstGap: 0.085, aimDelay: 1.1, aimJitter: 0.7,
+    accent: 0xff9a2e, eye: 0xffc066, muzzle: 0xffc07a, armor: 0x4a3f2e, plate: 0x7a5f38,
+  },
+  marksman: {
+    label: '射手', hp: 88, speed: 1.72, damage: 16, accuracy: 0.72, vision: 42, scale: 1.0,
+    preferredFar: 26, preferredNear: 11, burst: 1, burstGap: 0.22, aimDelay: 2.1, aimJitter: 1.0,
+    accent: 0x39d7ff, eye: 0x8ff0ff, muzzle: 0x8fe6ff, armor: 0x283c46, plate: 0x426a78,
+  },
+  elite: {
+    label: '禁卫', hp: 230, speed: 1.9, damage: 12, accuracy: 0.62, vision: 34, scale: 1.16,
+    preferredFar: 18, preferredNear: 8, burst: 4, burstGap: 0.09, aimDelay: 1.25, aimJitter: 1.1,
+    accent: 0xff5a2a, eye: 0xff8a4a, muzzle: 0xff7a42, armor: 0x342a2b, plate: 0x67403a,
+  },
+  boss: {
+    label: '归零者', hp: 520, speed: 1.34, damage: 17, accuracy: 0.66, vision: 44, scale: 1.55,
+    preferredFar: 20, preferredNear: 8, burst: 6, burstGap: 0.075, aimDelay: 1.1, aimJitter: 0.8,
+    shield: 180, accent: 0xa86bff, eye: 0xd6b6ff, muzzle: 0xc39bff, armor: 0x2a2635, plate: 0x4a3d64,
+  },
+};
+
 export class Enemy {
   constructor(scene, world, effects, audio, opts) {
     this.scene = scene;
@@ -30,15 +58,38 @@ export class Enemy {
     this.effects = effects;
     this.audio = audio;
     this.id = opts.id;
-    this.type = opts.type || 'grunt';
+    this.type = opts.type && ENEMY_ROLES[opts.type] ? opts.type : 'grunt';
+    this.role = ENEMY_ROLES[this.type];
+    this.label = this.role.label;
     this.elite = this.type === 'elite';
-    this.maxHealth = this.elite ? 230 : 100;
+    this.big = this.type === 'elite' || this.type === 'boss';
+    this.isBoss = this.type === 'boss';
+    this.scale = this.role.scale;
+    this.maxHealth = this.role.hp;
+    this.baseHealth = this.role.hp;
+    this.baseSpeed = this.role.speed;
+    this.baseDamage = this.role.damage;
+    this.baseAccuracy = this.role.accuracy;
     this.health = this.maxHealth;
-    this.speed = this.elite ? 1.9 : 2.35;
-    this.radius = 0.46;
-    this.damage = this.elite ? 12 : 7;
-    this.accuracy = this.elite ? 0.62 : 0.46;
-    this.vision = this.elite ? 32 : 27;
+    this.speed = this.role.speed;
+    this.radius = 0.46 * this.role.scale;
+    this.damage = this.role.damage;
+    this.accuracy = this.role.accuracy;
+    this.vision = this.role.vision;
+    this.preferredFar = this.role.preferredFar;
+    this.preferredNear = this.role.preferredNear;
+    this.burstCount = this.role.burst;
+    this.burstGap = this.role.burstGap;
+    this.aimDelay = this.role.aimDelay;
+    this.aimJitter = this.role.aimJitter;
+    this.maxShield = this.role.shield || 0;
+    this.shield = this.maxShield;
+    this.shieldUp = this.isBoss;
+    this.shieldDownTimer = 0;
+    this.phase = 0;
+    this.stunned = 0;
+    this.lastHitBlocked = false;
+    this.onPhase = opts.onPhase;
     this.alive = true;
     this.active = false;
     this.alerted = false;
@@ -71,24 +122,23 @@ export class Enemy {
 
   build() {
     const dark = new THREE.MeshStandardMaterial({
-      color: this.elite ? 0x342a2b : 0x424b4e, roughness: 0.46, metalness: 0.6,
+      color: this.role.armor, roughness: 0.46, metalness: 0.6,
       envMapIntensity: 1.5,
     });
     const mid = new THREE.MeshStandardMaterial({
-      color: this.elite ? 0x67403a : 0x687376, roughness: 0.52, metalness: 0.5,
+      color: this.role.plate, roughness: 0.52, metalness: 0.5,
       envMapIntensity: 1.3,
     });
     const rubber = new THREE.MeshStandardMaterial({ color: 0x0a0c0d, roughness: 0.9, metalness: 0.1 });
-    const accentCol = this.elite ? 0xff5a2a : 0xff334d;
+    const accentCol = this.role.accent;
     const accent = new THREE.MeshStandardMaterial({
       color: 0x080202, emissive: accentCol, emissiveIntensity: 3.2, roughness: 0.35, metalness: 0.4,
     });
-    const eye = new THREE.MeshBasicMaterial({ color: this.elite ? 0xff8a4a : 0xff4a5f, toneMapped: false });
+    const eye = new THREE.MeshBasicMaterial({ color: this.role.eye, toneMapped: false });
     this.materials = [dark, mid, accent];
     this.baseAccent = accent.emissiveIntensity;
     this.eye = eye;
-    const s = this.elite ? 1.16 : 1.0;
-    this.group.scale.setScalar(s);
+    this.group.scale.setScalar(this.scale);
 
     const bodyRoot = new THREE.Group();
     this.bodyRoot = bodyRoot;
@@ -186,7 +236,7 @@ export class Enemy {
     const crest = new THREE.Mesh(new THREE.BoxGeometry(0.035, 0.11, 0.3), accent);
     crest.position.set(0, 0.17, 0);
     this.head.add(crest);
-    if (this.elite) {
+    if (this.big) {
       for (const side of [-1, 1]) {
         const horn = new THREE.Mesh(new THREE.BoxGeometry(0.045, 0.26, 0.08), accent);
         horn.position.set(side * 0.18, 0.18, 0);
@@ -194,10 +244,18 @@ export class Enemy {
         this.head.add(horn);
       }
     }
+    if (this.isBoss) {
+      for (const side of [-1, 1]) {
+        const horn = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.32, 0.06), accent);
+        horn.position.set(side * 0.24, 0.2, -0.02);
+        horn.rotation.z = side * 0.42;
+        this.head.add(horn);
+      }
+    }
 
     // glowing sensor bloom and armor accent strips read at distance
     const eyeGlow = new THREE.Sprite(new THREE.SpriteMaterial({
-      map: this.effects.glowTex, color: this.elite ? 0xff8a4a : 0xff334d,
+      map: this.effects.glowTex, color: this.role.eye,
       transparent: true, opacity: 0.8, blending: THREE.AdditiveBlending,
       depthWrite: false, toneMapped: false,
     }));
@@ -209,7 +267,7 @@ export class Enemy {
     chestCore.position.set(0, 1.44, 0.225);
     bodyRoot.add(chestCore);
     const chestGlowSprite = new THREE.Sprite(new THREE.SpriteMaterial({
-      map: this.effects.glowTex, color: this.elite ? 0xff7a42 : 0xff4052,
+      map: this.effects.glowTex, color: this.role.accent,
       transparent: true, opacity: 0.48, blending: THREE.AdditiveBlending,
       depthWrite: false, toneMapped: false,
     }));
@@ -256,7 +314,7 @@ export class Enemy {
     shoulderLamp.position.set(0.5, 1.63, 0.16);
     bodyRoot.add(shoulderLamp);
     const shoulderGlow = new THREE.Sprite(new THREE.SpriteMaterial({
-      map: this.effects.glowTex, color: this.elite ? 0xff8a4a : 0xff3b4e,
+      map: this.effects.glowTex, color: this.role.accent,
       transparent: true, opacity: 0.55, blending: THREE.AdditiveBlending,
       depthWrite: false, toneMapped: false,
     }));
@@ -264,6 +322,23 @@ export class Enemy {
     shoulderGlow.scale.set(0.24, 0.24, 1);
     bodyRoot.add(shoulderGlow);
     this.shoulderGlow = shoulderGlow;
+
+    if (this.isBoss) {
+      this.emitters = [];
+      for (const side of [-1, 1]) {
+        const emitter = new THREE.Mesh(new THREE.SphereGeometry(0.15, 12, 8), accent);
+        emitter.position.set(side * 0.58, 2.0, 0.16);
+        bodyRoot.add(emitter);
+        const glow = new THREE.Sprite(new THREE.SpriteMaterial({
+          map: this.effects.glowTex, color: this.role.accent, transparent: true,
+          opacity: 0.75, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false,
+        }));
+        glow.position.copy(emitter.position);
+        glow.scale.set(0.55, 0.55, 1);
+        bodyRoot.add(glow);
+        this.emitters.push(emitter);
+      }
+    }
 
     // rifle
     const gun = new THREE.Group();
@@ -283,15 +358,36 @@ export class Enemy {
     const gunLight = new THREE.Mesh(new THREE.BoxGeometry(0.035, 0.035, 0.1), accent);
     gunLight.position.set(0.08, 0.04, 0.2);
     gun.add(gunLight);
+    if (this.type === 'marksman') {
+      const scope = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.035, 0.34, 8), rubber);
+      scope.rotation.x = Math.PI / 2;
+      scope.position.set(0, 0.14, 0.16);
+      gun.add(scope);
+      const lens = new THREE.Mesh(new THREE.CircleGeometry(0.03, 8), eye);
+      lens.position.set(0, 0.14, 0.332);
+      gun.add(lens);
+      const longBarrel = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.028, 0.52, 8), rubber);
+      longBarrel.rotation.x = Math.PI / 2;
+      longBarrel.position.set(0, 0.02, 0.92);
+      gun.add(longBarrel);
+    }
+    if (this.type === 'skirmisher') {
+      for (const side of [-1, 1]) {
+        const fin = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.27, 0.1), accent);
+        fin.position.set(side * 0.46, 1.83, -0.06);
+        fin.rotation.z = side * -0.34;
+        bodyRoot.add(fin);
+      }
+    }
     this.muzzle = new THREE.Object3D();
-    this.muzzle.position.set(0, 0.02, 0.72);
+    this.muzzle.position.set(0, 0.02, this.type === 'marksman' ? 1.16 : 0.72);
     gun.add(this.muzzle);
 
     // laser painter (visible while tracking the player)
     const laserGeo = new THREE.BufferGeometry();
     laserGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(6), 3));
     this.laser = new THREE.Line(laserGeo, new THREE.LineBasicMaterial({
-      color: this.elite ? 0xff7a42 : 0xff3b4e, transparent: true, opacity: 0.26,
+      color: this.role.accent, transparent: true, opacity: 0.26,
       blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false,
     }));
     this.laser.frustumCulled = false;
@@ -313,21 +409,39 @@ export class Enemy {
     this.group.add(shadow);
     this.shadow = shadow;
 
-    // health bar for elite (sprite)
-    if (this.elite) {
+    if (this.isBoss) {
+      const shieldMat = new THREE.MeshBasicMaterial({
+        color: this.role.accent,
+        wireframe: true,
+        transparent: true,
+        opacity: 0.3,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        toneMapped: false,
+      });
+      const shieldMesh = new THREE.Mesh(new THREE.SphereGeometry(1.58, 22, 14), shieldMat);
+      shieldMesh.position.y = 1.15;
+      shieldMesh.visible = this.shieldUp;
+      shieldMesh.renderOrder = 12;
+      this.group.add(shieldMesh);
+      this.shieldMesh = shieldMesh;
+    }
+
+    // health bar for large enemies (sprite)
+    if (this.big) {
       const c = document.createElement('canvas');
       c.width = 128; c.height = 12;
       const ctx = c.getContext('2d');
       ctx.fillStyle = 'rgba(10,10,12,0.8)';
       ctx.fillRect(0, 0, 128, 12);
-      ctx.fillStyle = '#ff7a3d';
+      ctx.fillStyle = `#${this.role.accent.toString(16).padStart(6, '0')}`;
       ctx.fillRect(2, 2, 124, 8);
       const t = new THREE.CanvasTexture(c);
       t.colorSpace = THREE.SRGBColorSpace;
       const mat = new THREE.SpriteMaterial({ map: t, transparent: true, depthTest: false, depthWrite: false });
       this.eliteBar = new THREE.Sprite(mat);
-      this.eliteBar.position.set(0, 2.5, 0);
-      this.eliteBar.scale.set(1.4, 0.13, 1);
+      this.eliteBar.position.set(0, this.isBoss ? 3.05 : 2.5, 0);
+      this.eliteBar.scale.set(this.isBoss ? 1.9 : 1.4, 0.13, 1);
       this.eliteBar.visible = false;
       this.group.add(this.eliteBar);
     }
@@ -352,8 +466,15 @@ export class Enemy {
     this.hip.position.y = 0.92;
     this.deathT = 0;
     this.deathSign = Math.random() < 0.5 ? -1 : 1;
-    this.group.scale.setScalar(this.elite ? 1.16 : 1.0);
+    this.group.scale.setScalar(this.scale);
     this.flash = 0;
+    this.stunned = 0;
+    this.phase = 0;
+    this.shieldDownTimer = 0;
+    this.shield = this.maxShield;
+    this.shieldUp = this.isBoss;
+    this.lastHitBlocked = false;
+    if (this.shieldMesh) this.shieldMesh.visible = this.shieldUp;
     if (this.eliteBar) this.eliteBar.visible = false;
   }
 
@@ -362,11 +483,11 @@ export class Enemy {
   }
 
   headPos(out = _v2) {
-    return out.set(this.group.position.x, 1.95 * (this.elite ? 1.16 : 1) - 0.02, this.group.position.z);
+    return out.set(this.group.position.x, 1.95 * this.scale - 0.02, this.group.position.z);
   }
 
   bodyPos(out = _v2) {
-    return out.set(this.group.position.x, 1.25 * (this.elite ? 1.16 : 1), this.group.position.z);
+    return out.set(this.group.position.x, 1.25 * this.scale, this.group.position.z);
   }
 
   muzzleWorld(out = _muzzle) {
@@ -383,19 +504,65 @@ export class Enemy {
 
   takeDamage(amount, headshot, point, fromDir) {
     if (!this.alive) return false;
-    this.health -= amount;
+    this.lastHitBlocked = false;
     this.lastHitHeadshot = !!headshot;
     this.flash = 1;
     this.alerted = true;
     this.state = 'combat';
+    if (this.isBoss && this.shieldUp) {
+      this.lastHitBlocked = true;
+      this.shield = Math.max(0, this.shield - amount * (headshot ? 0.35 : 0.25));
+      if (this.onHit) this.onHit(this, headshot, point);
+      if (this.shield <= 0) this.openShieldWindow(8);
+      return false;
+    }
+    this.health -= amount;
     if (this.onHit) this.onHit(this, headshot, point);
     if (this.health <= 0) {
       this.die(fromDir);
       return true;
     }
+    // Boss re-arms its shield at two health thresholds, forcing a second pulse window.
+    if (this.isBoss && this.phase < 2) {
+      const ratio = this.health / this.maxHealth;
+      const threshold = this.phase === 0 ? 0.66 : 0.33;
+      if (ratio <= threshold) {
+        this.phase++;
+        this.restoreShield();
+        if (this.onPhase) this.onPhase(this, this.phase);
+      }
+    }
     // flinch
     this.bodyRoot.rotation.x = -0.06;
     return false;
+  }
+
+  openShieldWindow(seconds = 8) {
+    if (!this.isBoss) return false;
+    this.shield = 0;
+    this.shieldUp = false;
+    this.shieldDownTimer = seconds;
+    if (this.shieldMesh) this.shieldMesh.visible = false;
+    return true;
+  }
+
+  breakShield(seconds = 8) {
+    if (!this.isBoss || !this.alive) return false;
+    return this.openShieldWindow(seconds);
+  }
+
+  restoreShield() {
+    if (!this.isBoss || !this.alive) return;
+    this.shield = this.maxShield;
+    this.shieldUp = true;
+    this.shieldDownTimer = 0;
+    if (this.shieldMesh) this.shieldMesh.visible = true;
+  }
+
+  stun(seconds = 3.2) {
+    if (!this.alive) return;
+    this.stunned = Math.max(this.stunned, seconds);
+    this.laser.visible = false;
   }
 
   die(fromDir) {
@@ -406,14 +573,15 @@ export class Enemy {
     this.deathFall = fromDir ? Math.atan2(fromDir.x, fromDir.z) : Math.random() * Math.PI * 2;
     this.deathSign = Math.random() < 0.5 ? -1 : 1;
     if (this.eliteBar) this.eliteBar.visible = false;
-    this.effects.explosion(this.headPos(new THREE.Vector3()), 0xff6a3a, this.elite ? 0.8 : 0.45);
+    if (this.shieldMesh) this.shieldMesh.visible = false;
+    this.effects.explosion(this.headPos(new THREE.Vector3()), this.role.accent, this.big ? 0.8 : 0.45);
     this.audio.enemyDown();
     if (this.onDeath) this.onDeath(this);
   }
 
   hitTest(origin, dir, maxDist) {
     if (!this.alive || !this.active) return null;
-    const scale = this.elite ? 1.16 : 1;
+    const scale = this.scale;
     const head = this.headPos(new THREE.Vector3());
     const body = this.bodyPos(new THREE.Vector3());
     let best = null;
@@ -491,6 +659,11 @@ export class Enemy {
     const seen = this.canSeePlayer(playerPos, this.world.colliders);
     const dist = this.group.position.distanceTo(playerPos);
 
+    if (this.isBoss && !this.shieldUp && this.shieldDownTimer > 0) {
+      this.shieldDownTimer -= dt;
+      if (this.shieldDownTimer <= 0) this.restoreShield();
+    }
+
     if (seen) {
       this.lastSeen.copy(playerPos);
       this.seenTimer = 0;
@@ -507,10 +680,19 @@ export class Enemy {
       }
     }
 
-    if (this.state === 'combat' || this.alerted) {
-      this.updateCombat(dt, ctx, seen, dist);
+    if (this.stunned > 0) {
+      this.stunned = Math.max(0, this.stunned - dt);
+      this.laser.visible = false;
+      this.moveAmount = 0;
+      this.aimTimer = Math.max(this.aimTimer, 0.75);
+      this.bodyRoot.rotation.z = Math.sin(this.stunned * 38) * 0.045;
     } else {
-      this.updatePatrol(dt, ctx);
+      this.bodyRoot.rotation.z = THREE.MathUtils.damp(this.bodyRoot.rotation.z, 0, 9, dt);
+      if (this.state === 'combat' || this.alerted) {
+        this.updateCombat(dt, ctx, seen, dist);
+      } else {
+        this.updatePatrol(dt, ctx);
+      }
     }
 
     // animate legs / arms
@@ -528,6 +710,12 @@ export class Enemy {
     if (this.eyeGlow) this.eyeGlow.material.opacity = sensorPulse;
     if (this.chestGlow) this.chestGlow.material.opacity = 0.32 + sensorPulse * 0.28;
     if (this.shoulderGlow) this.shoulderGlow.material.opacity = 0.38 + sensorPulse * 0.25;
+    if (this.shieldMesh && this.shieldMesh.visible) {
+      this.shieldMesh.material.opacity = 0.28 + Math.sin(this.walkPhase * 0.25) * 0.08;
+      if (this.emitters) {
+        for (const emitter of this.emitters) emitter.material.emissiveIntensity = 2.8 + Math.sin(this.walkPhase * 0.5) * 0.8;
+      }
+    }
 
     // flash decay
     if (this.flash > 0) {
@@ -601,10 +789,10 @@ export class Enemy {
 
     let moveX = 0, moveZ = 0;
     if (seen) {
-      if (dist > 15) {
+      if (dist > this.preferredFar) {
         moveX = dx / d * this.speed;
         moveZ = dz / d * this.speed;
-      } else if (dist < 6.5) {
+      } else if (dist < this.preferredNear) {
         moveX = -dx / d * this.speed * 0.8;
         moveZ = -dz / d * this.speed * 0.8;
       } else {
@@ -652,15 +840,15 @@ export class Enemy {
     this.aimTimer -= dt;
     if (this.aimTimer <= 0) {
       if (this.burst <= 0) {
-        this.burst = this.elite ? 4 : 3;
+        this.burst = this.burstCount;
         this.burstTimer = 0;
       }
       this.burstTimer -= dt;
       if (this.burst > 0 && this.burstTimer <= 0) {
         this.fire(ctx);
         this.burst--;
-        this.burstTimer = this.elite ? 0.09 : 0.13;
-        if (this.burst <= 0) this.aimTimer = (this.elite ? 1.25 : 1.5) + Math.random() * 1.1;
+        this.burstTimer = this.burstGap;
+        if (this.burst <= 0) this.aimTimer = this.aimDelay + Math.random() * this.aimJitter;
       }
     }
   }
@@ -668,7 +856,7 @@ export class Enemy {
   fire(ctx) {
     this.shotCount++;
     this.muzzleWorld(_muzzle);
-    this.effects.muzzleFlash(_muzzle, this.elite ? 0xff7a42 : 0xffb15c);
+    this.effects.muzzleFlash(_muzzle, this.role.muzzle);
     this.audio.enemyShot(this.group.position.distanceTo(ctx.player.position));
     if (this.onShoot) this.onShoot(this, _muzzle.clone(), this.accuracy, this.damage);
   }

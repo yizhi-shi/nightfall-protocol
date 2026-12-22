@@ -399,6 +399,7 @@ export class Effects {
     this.lightningPhase = 0;
     this.lightningBolt = 0;
     this.lightningQueue = [];
+    this.shockwaves = [];
     this.cooldown = 0;
     this.rng = mulberry32(888);
 
@@ -655,6 +656,38 @@ export class Effects {
     this.shake = Math.max(this.shake, 0.25 * big);
   }
 
+  pulseWave(pos, radius = 9.5) {
+    const ringMat = new THREE.MeshBasicMaterial({
+      color: 0x75f6ff, transparent: true, opacity: 0.8,
+      blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide, toneMapped: false,
+    });
+    const ring = new THREE.Mesh(new THREE.RingGeometry(0.86, 1.0, 72), ringMat);
+    ring.rotation.x = -Math.PI / 2;
+    ring.position.set(pos.x, 0.11, pos.z);
+    ring.renderOrder = 13;
+    this.scene.add(ring);
+    this.shockwaves.push({ mesh: ring, life: 0.62, max: 0.62, radius });
+
+    const flash = new THREE.Sprite(new THREE.SpriteMaterial({
+      map: this.glowTex, color: 0x7df8ff, transparent: true, opacity: 0.75,
+      blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false,
+    }));
+    flash.position.copy(pos);
+    flash.scale.set(1.4, 1.8, 1);
+    this.scene.add(flash);
+    this.muzzleSprites.push({ spr: flash, life: 0.34, maxLife: 0.34 });
+
+    for (let i = 0; i < 38; i++) {
+      const a = (i / 38) * Math.PI * 2 + Math.random() * 0.16;
+      const sp = 3.5 + Math.random() * 5;
+      this.sparks.spawn(
+        pos.x + Math.cos(a) * 0.5, 0.15 + Math.random() * 0.7, pos.z + Math.sin(a) * 0.5,
+        Math.cos(a) * sp, 0.5 + Math.random() * 2.2, Math.sin(a) * sp,
+        new THREE.Color(i % 4 === 0 ? 0xffffff : 0x69f5ff), 0.04, 0.012, 0.3 + Math.random() * 0.55, -3, 1.3,
+      );
+    }
+  }
+
   lightningStrike(force = false) {
     if (!this.lightningEnabled) return;
     this.lightningQueue = force ? [0] : [0, 0.12, 0.22];
@@ -696,6 +729,24 @@ export class Effects {
         d.m.removeFromParent();
         this.decals.splice(i, 1);
       }
+    }
+
+    // pulse rings
+    for (let i = this.shockwaves.length - 1; i >= 0; i--) {
+      const w = this.shockwaves[i];
+      w.life -= dt;
+      if (w.life <= 0) {
+        w.mesh.removeFromParent();
+        w.mesh.material.dispose();
+        w.mesh.geometry.dispose();
+        this.shockwaves.splice(i, 1);
+        continue;
+      }
+      const t = 1 - w.life / w.max;
+      const s = 0.5 + t * w.radius;
+      w.mesh.scale.setScalar(s);
+      w.mesh.material.opacity = (1 - t) * 0.8;
+      w.mesh.rotation.z += dt * 0.18;
     }
 
     // steam vents

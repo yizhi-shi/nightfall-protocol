@@ -8,7 +8,7 @@ import { FXAAShader } from 'three/addons/shaders/FXAAShader.js';
 import { AudioSystem } from './audio.js';
 import { World, circleCollides } from './world.js';
 import { Effects } from './effects.js';
-import { Enemy } from './enemy.js';
+import { Enemy, ENEMY_ROLES } from './enemy.js';
 import { Hud } from './hud.js';
 import { LEVELS } from './levels.js';
 import { MusicSystem } from './music.js';
@@ -24,16 +24,19 @@ const DIFFICULTY_DATA = {
     key: 'easy', label: '简单',
     enemyHp: 0.74, enemyDamage: 0.6, enemyAccuracy: 0.72, enemySpeed: 0.92,
     armor: 75, reserve: 180, regen: 10, regenDelay: 5, holdTime: 1.9,
+    phaseSpeed: 0.62, phaseWidth: 0.22,
   },
   normal: {
     key: 'normal', label: '普通',
     enemyHp: 1.0, enemyDamage: 1.0, enemyAccuracy: 1.0, enemySpeed: 1.0,
     armor: 50, reserve: 150, regen: 7.5, regenDelay: 7.5, holdTime: 2.35,
+    phaseSpeed: 0.82, phaseWidth: 0.16,
   },
   hard: {
     key: 'hard', label: '困难',
     enemyHp: 1.32, enemyDamage: 1.35, enemyAccuracy: 1.24, enemySpeed: 1.06,
     armor: 25, reserve: 120, regen: 4, regenDelay: 10, holdTime: 2.9,
+    phaseSpeed: 1.02, phaseWidth: 0.11,
   },
 };
 const DIFFICULTY_ORDER = ['easy', 'normal', 'hard'];
@@ -151,6 +154,21 @@ class Game {
     this.currentRelay = null;
     this.extractionTimer = 0;
     this.wavesSpawned = new Set();
+    this.mechanic = this.level.mechanic || { type: 'none' };
+    this.pulse = { cooldown: 0, cooldownMax: 12, scanTime: 8, active: 0, radius: 9.5 };
+    this.flashlightOn = true;
+    this.phaseSync = {
+      active: false, relay: null, value: 0.1, dir: 1, speed: 0.8,
+      target: 0.5, width: 0.14, hits: 0, flash: 0,
+    };
+    this.thermal = { started: false, remaining: 45, overheated: false };
+    this.uplink = { active: false, remaining: 0, duration: 25, addsSpawned: false };
+    this.bossRef = null;
+    this.bossDown = false;
+    this.objectivesComplete = false;
+    this.ePressed = false;
+    this.requireERelease = false;
+    this.eCooldown = 0;
     this.invulnerable = false;
     this.deathTimer = 0;
     this.music = null;
@@ -177,6 +195,7 @@ class Game {
     this.initPlayer();
     this.initScene();
     this.initWeapon();
+    this.initFlashlight();
     this.initPost();
     this.initEnemies();
     this.initInput();
@@ -425,6 +444,18 @@ class Game {
     this.weaponReload = new THREE.Vector3(0.22, -0.27, -0.4);
   }
 
+  initFlashlight() {
+    // A camera-mounted cone keeps the night readable without flattening the scene.
+    this.flashlight = new THREE.SpotLight(0xcfe4ff, 0, 42, 0.62, 0.7, 1.55);
+    this.flashlight.position.set(0.14, -0.1, -1.0);
+    this.flashlightTarget = new THREE.Object3D();
+    this.flashlightTarget.position.set(0.04, -0.03, -8);
+    this.camera.add(this.flashlight);
+    this.camera.add(this.flashlightTarget);
+    this.flashlight.target = this.flashlightTarget;
+    this.flashlight.intensity = 0;
+  }
+
   initPost() {
     const w = window.innerWidth, h = window.innerHeight;
     this.composer = new EffectComposer(this.renderer);
@@ -452,12 +483,16 @@ class Game {
 
   initEnemies() {
     const source = this.level.enemies || [];
-    const defs = source.map((d, i) => ({
-      id: i === 6 ? '禁卫' : `哨兵-${String(i + 1).padStart(2, '0')}`,
-      type: i === 6 ? 'elite' : 'grunt',
-      pos: new THREE.Vector3(d.x, 0, d.z),
-      patrol: (d.patrol || [[d.x, d.z + 3], [d.x + 3, d.z], [d.x, d.z - 3]]).map(([x, z]) => new THREE.Vector3(x, 0, z)),
-    }));
+    const defs = source.map((d, i) => {
+      const type = d.type && ENEMY_ROLES[d.type] ? d.type : (i === 6 ? 'elite' : 'grunt');
+      const role = ENEMY_ROLES[type];
+      return {
+        id: type === 'boss' ? '归零者' : type === 'elite' ? '禁卫' : `${role.label}-${String(i + 1).padStart(2, '0')}`,
+        type,
+        pos: new THREE.Vector3(d.x, 0, d.z),
+        patrol: (d.patrol || [[d.x, d.z + 3], [d.x + 3, d.z], [d.x, d.z - 3]]).map(([x, z]) => new THREE.Vector3(x, 0, z)),
+      };
+    });
     this.enemies = defs.map((d) => new Enemy(this.scene, this.world, this.effects, this.audio, {
       id: d.id,
       type: d.type,
@@ -465,13 +500,15 @@ class Game {
       patrol: d.patrol,
       onShoot: (enemy, muzzle, accuracy, damage) => this.handleEnemyShot(enemy, muzzle, accuracy, damage),
       onDeath: (enemy) => this.handleEnemyDeath(enemy),
+      onPhase: (enemy, phase) => this.handleBossPhase(enemy, phase),
     }));
     for (const e of this.enemies) e.playerRef = this.player;
     this.enemyDefs = defs;
+    this.bossRef = this.enemies.find((e) => e.isBoss) || null;
   }
 
   initInput() {
-    const keyBlock = new Set(['Space', 'KeyW', 'KeyA', 'KeyS', 'KeyD', 'KeyE', 'KeyR', 'KeyC', 'ShiftLeft', 'ControlLeft', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'KeyF', 'KeyQ']);
+    const keyBlock = new Set(['Space', 'KeyW', 'KeyA', 'KeyS', 'KeyD', 'KeyE', 'KeyR', 'KeyT', 'KeyG', 'KeyC', 'ShiftLeft', 'ControlLeft', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'KeyF', 'KeyQ']);
     window.addEventListener('keydown', (e) => {
       if (this.state === 'playing' && keyBlock.has(e.code)) e.preventDefault();
       if (e.repeat) {
@@ -508,6 +545,9 @@ class Game {
         return;
       }
       if (this.state !== 'playing') return;
+      if (e.code === 'KeyE') this.ePressed = true;
+      if (e.code === 'KeyG') this.usePulse();
+      if (e.code === 'KeyT') this.toggleFlashlight();
       if (e.code === 'KeyR') this.startReload();
       if (e.code === 'KeyM') {
         const m = this.audio.toggleMute();
@@ -525,6 +565,7 @@ class Game {
     });
     window.addEventListener('keyup', (e) => {
       this.keys[e.code] = false;
+      if (e.code === 'KeyE') this.requireERelease = false;
     });
 
     this.canvas.addEventListener('mousedown', (e) => {
@@ -631,13 +672,19 @@ class Game {
     const lv = this.level;
     const idx = this.levelIndex + 1;
     const total = this.levels.length;
-    document.title = `夜幕协议 — ${lv.name}`;
+    document.title = `夜幕协议 II · 逆潮 — ${lv.name}`;
     const tag = document.getElementById('level-tag');
     if (tag) tag.textContent = `任务 ${String(idx).padStart(2, '0')} / ${String(total).padStart(2, '0')} · ${lv.name}`;
     const tagline = document.getElementById('level-tagline');
     if (tagline) tagline.textContent = lv.tagline;
     const brief = document.getElementById('level-brief');
     if (brief) brief.textContent = lv.brief;
+    const ruleTitle = document.getElementById('level-rule-title');
+    if (ruleTitle) ruleTitle.textContent = lv.mechanic?.title || '';
+    const rule = document.getElementById('level-rule');
+    if (rule) rule.textContent = lv.mechanic?.rule || '';
+    const startIdx = document.querySelector('#start-btn .cta-index');
+    if (startIdx) startIdx.textContent = String(idx).padStart(2, '0');
     for (const b of document.querySelectorAll('.level-btn')) {
       b.classList.toggle('active', Number(b.dataset.level) === idx);
     }
@@ -678,8 +725,8 @@ class Game {
       const st = document.getElementById('end-status');
       const title = document.getElementById('end-title');
       const copy = document.getElementById('end-copy');
-      if (st) st.textContent = '战役完成';
-      if (title) title.innerHTML = '夜幕<span>终章</span>';
+      if (st) st.textContent = '第二季完成';
+      if (title) title.innerHTML = '逆潮<span>终章</span>';
       if (copy) copy.textContent = this.level.winCopy || '六处行动区全部肃清。中继塔的信号重新亮起，撤离航线已经打开。';
     }
   }
@@ -709,12 +756,11 @@ class Game {
     this.weapon.reserve = this.diff.reserve;
     this.weapon.reloading = false;
     for (const e of this.enemies) {
-      const baseHp = e.elite ? 230 : 100;
-      e.maxHealth = Math.round(baseHp * this.diff.enemyHp);
+      e.maxHealth = Math.round(e.baseHealth * this.diff.enemyHp);
       e.health = e.maxHealth;
-      e.damage = (e.elite ? 12 : 7) * this.diff.enemyDamage;
-      e.accuracy = Math.min(0.85, Math.max(0.2, (e.elite ? 0.62 : 0.46) * this.diff.enemyAccuracy));
-      e.speed = (e.elite ? 1.9 : 2.35) * this.diff.enemySpeed;
+      e.damage = e.baseDamage * this.diff.enemyDamage;
+      e.accuracy = Math.min(0.9, Math.max(0.2, e.baseAccuracy * this.diff.enemyAccuracy));
+      e.speed = e.baseSpeed * this.diff.enemySpeed;
     }
   }
 
@@ -738,6 +784,21 @@ class Game {
     this.music = new MusicSystem(this.audio);
     this.music.start(this.level.music || {});
     this.storyShown.clear();
+    this.pulse.cooldown = 0;
+    this.pulse.active = 0;
+    this.flashlightOn = true;
+    this.ePressed = false;
+    this.requireERelease = false;
+    this.eCooldown = 0;
+    this.phaseSync.active = false;
+    this.phaseSync.relay = null;
+    this.phaseSync.hits = 0;
+    this.thermal = { started: false, remaining: this.mechanic.window || 45, overheated: false };
+    this.uplink = { active: false, remaining: 0, duration: this.mechanic.duration || 25, addsSpawned: false };
+    this.bossDown = false;
+    this.objectivesComplete = false;
+    this.hud.hideOperation?.();
+    this.hud.hideBoss?.();
     this.applyDifficulty();
     this.state = 'playing';
     this.keys = Object.create(null);
@@ -756,8 +817,9 @@ class Game {
     this.camera.rotation.set(0, 0, 0);
     this.camera.position.set(this.world.spawn.x, EYE_HEIGHT, this.world.spawn.z);
     this.hud.setState('playing');
-    this.hud.message(`${this.level.name}。难度：${this.diff.label}。鼠标左键或 F 开火，右键或 Q 开镜，R 装弹。先完成三处目标，再前往北门撤离。`, '通讯', 10, true);
-    this.hud.toast('任务开始 // 07 号区');
+    const rule = this.mechanic?.rule ? `本关规则：${this.mechanic.rule} ` : '';
+    this.hud.message(`${this.level.name}。难度：${this.diff.label}。${rule}按 G 脉冲，按 T 枪灯。`, '通讯', 13, true);
+    this.hud.toast('第二季 // 逆潮行动开始', 2.2);
     this.lockGraceUntil = performance.now() + 1200;
     this.requestLock();
     this.clock.getDelta();
@@ -868,6 +930,132 @@ class Game {
   eyePosition(out = new THREE.Vector3()) {
     const craw = this.player.crouch * 0.52;
     return out.set(this.player.position.x, this.player.position.y + EYE_HEIGHT - craw + this.player.bob, this.player.position.z);
+  }
+
+  usePulse() {
+    if (this.state !== 'playing' || !this.player.alive) return false;
+    if (this.pulse.cooldown > 0) {
+      this.audio.empty();
+      this.hud.toast(`脉冲冷却中 // ${Math.ceil(this.pulse.cooldown)} 秒`, 1.2);
+      return false;
+    }
+    this.pulse.cooldown = this.pulse.cooldownMax;
+    this.pulse.active = this.pulse.scanTime;
+    const origin = new THREE.Vector3(this.player.position.x, 1.1, this.player.position.z);
+    this.effects.pulseWave(origin, this.pulse.radius);
+    this.audio.pulse();
+    this.shake = Math.min(1.2, this.shake + 0.34);
+    let affected = 0;
+    let broke = false;
+    for (const e of this.enemies) {
+      if (!e.active || !e.alive) continue;
+      const d = Math.hypot(e.group.position.x - origin.x, e.group.position.z - origin.z);
+      if (d > this.pulse.radius + e.radius) continue;
+      affected++;
+      e.stun(3.2);
+      if (e.isBoss) {
+        if (e.shieldUp && e.breakShield(8)) broke = true;
+      } else {
+        const from = new THREE.Vector3(origin.x - e.group.position.x, 0, origin.z - e.group.position.z);
+        e.takeDamage(18, false, e.bodyPos(new THREE.Vector3()), from);
+      }
+    }
+    if (broke) {
+      this.hud.toast('脉冲命中 // 归零者护盾击穿', 2.2);
+      this.hud.message('护盾已击穿，8 秒输出窗口。集中火力！', '灯塔', 4, true);
+    } else if (affected > 0) {
+      this.hud.toast(`脉冲释放 // 震荡 ${affected} 个目标`, 1.8);
+    } else {
+      this.hud.toast('脉冲释放 // 未发现目标', 1.4);
+    }
+    return true;
+  }
+
+  toggleFlashlight() {
+    this.flashlightOn = !this.flashlightOn;
+    this.audio.uiClick();
+    this.hud.toast(this.flashlightOn ? '枪灯开启' : '枪灯关闭', 1.2);
+  }
+
+  updateAbility(dt) {
+    if (this.pulse.cooldown > 0) this.pulse.cooldown = Math.max(0, this.pulse.cooldown - dt);
+    if (this.pulse.active > 0) this.pulse.active = Math.max(0, this.pulse.active - dt);
+    const on = this.state === 'playing' && this.player.alive && this.flashlightOn;
+    this.flashlight.intensity = on ? (this.lowQuality || this.softwareRenderer ? 30 : 44) : 0;
+  }
+
+  updateMechanicState(dt) {
+    const mech = this.mechanic || {};
+    if (mech.type === 'thermal' && this.thermal.started && !this.objectivesComplete) {
+      const t = this.thermal;
+      if (!t.overheated) {
+        t.remaining = Math.max(0, t.remaining - dt);
+        if (t.remaining <= 0) {
+          t.overheated = true;
+          this.audio.overheat();
+          this.hud.toast('炉温失控 // 立即关闭剩余阀门', 2.6);
+          this.hud.message('热窗口关闭，炉温正在失控。立即关掉剩余阀门，否则会持续灼伤你。', '指挥部', 6, true);
+          this.effects.explosion(new THREE.Vector3(0, 2.2, -4), 0xff5a1e, 1.3);
+        }
+      } else {
+        this.thermalDamageAcc = (this.thermalDamageAcc || 0) + dt;
+        if (this.thermalDamageAcc >= 0.72) {
+          this.thermalDamageAcc = 0;
+          this.damagePlayer(5.5, null);
+        }
+      }
+    }
+    if (mech.type === 'uplink' && this.uplink.active) {
+      const u = this.uplink;
+      u.remaining = Math.max(0, u.remaining - dt);
+      if (!u.addsSpawned && u.remaining <= u.duration - 10) {
+        u.addsSpawned = true;
+        this.audio.radio();
+        this.spawnWave('uplinkAdds', [8, 9], this.level.messages.uplinkAdds || '第二批增援进入行动区。');
+      }
+      if (u.remaining <= 0) {
+        u.active = false;
+        this.hud.toast('上行链路完成 // 闸门解锁', 2.4);
+        this.hud.message('上行链路完成。闸门正在解锁，立刻前往撤离平台。', '通讯', 5, true);
+        this.audio.gateOpen();
+        this.completeMissionObjectives({ spawnFinal: false });
+      }
+    }
+  }
+
+  startUplink() {
+    this.uplink = {
+      active: true,
+      remaining: this.mechanic.duration || 25,
+      duration: this.mechanic.duration || 25,
+      addsSpawned: false,
+    };
+    this.spawnWave('final', [6, 7], this.level.messages.final || '防守波次正在进入。');
+    this.hud.message(this.level.messages.uplink || '上行链路已启动。守住 25 秒直到完成。', '通讯', 7, true);
+    this.hud.toast('上行防守 // 25 秒', 2.4);
+    this.audio.radio();
+    this.music?.setCombat(true);
+  }
+
+  startBossEncounter() {
+    this.spawnWave('final', [6, 7], this.level.messages.final || '核心守卫正在接近。');
+    this.hud.message(this.level.messages.boss || '归零者上线。用 G 脉冲击穿护盾。', '灯塔', 8, true);
+    this.hud.toast('归零者 // 已上线', 2.6);
+    this.audio.radio();
+    this.music?.setCombat(true);
+  }
+
+  handleBossPhase(enemy, phase) {
+    this.audio.shieldRestore();
+    this.effects.explosion(new THREE.Vector3(enemy.group.position.x, 1.8, enemy.group.position.z), 0xa86bff, 1.25);
+    this.hud.toast(`归零者 // 护盾重启 ${phase + 1}/3`, 2.4);
+    if (phase === 1) {
+      this.hud.message('归零者重新架起护盾，并呼叫了增援。再次按 G 脉冲破盾！', '灯塔', 5, true);
+      this.spawnWave('bossAdds', [8, 9], this.level.messages.bossAdds || '增援进入大厅。');
+    } else {
+      this.hud.message('最后一次护盾重启。把它留在 8 秒窗口里！', '灯塔', 4.5, true);
+      this.audio.radio();
+    }
   }
 
   updatePlayer(dt) {
@@ -1236,17 +1424,21 @@ class Game {
     if (best) {
       const head = best.headshot;
       const dmg = w.damage * (head ? w.headMult : 1);
-      const killed = best.enemy.takeDamage(dmg, head, best.point, dir);
+      best.enemy.takeDamage(dmg, head, best.point, dir);
       this.hits++;
-      this.audio.hitmarker(head);
-      this.hud.hitmarker(head);
-      best.enemy.alert(this.player.position);
-      this.effects.enemyHit(best.point, head ? 0xffe08a : 0xff9d55);
-      end = best.point;
-      if (killed) {
-        // kill bookkeeping is in onDeath
+      const blocked = best.enemy.lastHitBlocked;
+      if (blocked) {
+        this.audio.shieldHit();
+        this.effects.enemyHit(best.point, 0xa86bff);
+        this.hud.toast('护盾吸收 // 按 G 破盾', 0.7);
+      } else {
+        this.audio.hitmarker(head);
+        this.effects.enemyHit(best.point, head ? 0xffe08a : 0xff9d55);
+        if (head) this.hud.toast('爆头', 0.55);
       }
-      if (head) this.hud.toast('爆头', 0.55);
+      this.hud.hitmarker(head && !blocked);
+      best.enemy.alert(this.player.position);
+      end = best.point;
     } else if (wallHit) {
       const normal = wallHit.face
         ? wallHit.face.normal.clone().transformDirection(wallHit.object.matrixWorld)
@@ -1294,13 +1486,30 @@ class Game {
 
   handleEnemyDeath(enemy) {
     this.kills++;
-    this.weapon.reserve = Math.min(320, this.weapon.reserve + (enemy.elite ? 60 : 20));
-    this.player.armor = Math.min(this.player.maxArmor, this.player.armor + 7);
+    const type = enemy.type;
+    const ammoReward = type === 'boss' ? 120 : type === 'elite' ? 60 : type === 'marksman' ? 30 : type === 'skirmisher' ? 25 : 20;
+    this.weapon.reserve = Math.min(320, this.weapon.reserve + ammoReward);
+    this.player.armor = Math.min(this.player.maxArmor, this.player.armor + (type === 'boss' ? 25 : 7));
     this.hud.kill(enemy.id, !!enemy.lastHitHeadshot);
-    this.hud.toast(enemy.elite ? '禁卫已击倒' : '哨兵已清除', 1.4);
-    this.hud.message(enemy.elite ? '禁卫已倒下。战场归你了——继续前进。' : '哨兵已清除。保持间距。', '通讯', 3.5);
+    if (type === 'boss') {
+      this.bossDown = true;
+      this.hud.toast('归零者 // 已击倒', 3);
+      this.hud.message('归零者已倒下。核心锁解除，闸门正在打开。', '灯塔', 6, true);
+      this.effects.explosion(new THREE.Vector3(enemy.group.position.x, 1.7, enemy.group.position.z), 0xa86bff, 1.7);
+      this.music?.sting('extract');
+      if (this.relaysDone >= 3) this.completeMissionObjectives({ spawnFinal: false });
+    } else if (type === 'elite') {
+      this.hud.toast('禁卫已击倒', 1.6);
+      this.hud.message('禁卫已倒下。战场归你了——继续前进。', '通讯', 3.5);
+    } else if (type === 'marksman') {
+      this.hud.toast('射手已清除', 1.2);
+    } else if (type === 'skirmisher') {
+      this.hud.toast('突袭者已击倒', 1.2);
+    } else {
+      this.hud.toast('哨兵已清除', 1.1);
+    }
     if (this.aliveEnemies() === 0 && this.relaysDone < 3) {
-      this.hud.message('暂时安全。去启动下一座继电器。', '通讯', 5);
+      this.hud.message('暂时安全。去寻找下一个目标节点。', '通讯', 5);
     }
   }
 
@@ -1329,11 +1538,14 @@ class Game {
 
   updateObjectives(dt) {
     const p = this.player;
-    if (!p.alive) { this.hud.hidePrompt(); return; }
+    if (!p.alive) { this.hud.hidePrompt(); this.ePressed = false; return; }
+    if (this.eCooldown > 0) this.eCooldown = Math.max(0, this.eCooldown - dt);
+
+    const mech = this.mechanic || {};
 
     // relay interaction
     let relay = null;
-    let bestD = 3.15;
+    let bestD = this.phaseSync.active ? 4.2 : 3.15;
     for (const r of this.world.relays) {
       if (r.active) continue;
       const d = Math.hypot(r.pos.x - p.position.x, r.pos.z - p.position.z);
@@ -1341,28 +1553,58 @@ class Game {
     }
 
     if (relay) {
-      if (this.currentRelay !== relay) this.hold = 0;
-      this.currentRelay = relay;
-      const held = !!this.keys.KeyE;
-      if (held && !this.holdAudio) {
-        this.holdAudio = true;
-        this.audio.relayStart();
-      }
-      if (held) this.hold = Math.min(1, this.hold + dt / this.diff.holdTime);
-      else this.hold = Math.max(0, this.hold - dt * 1.5);
-      if (this.hold >= 1) {
-        this.completeRelay(relay);
+      if (this.currentRelay !== relay) {
         this.hold = 0;
-        this.holdAudio = false;
-        this.hud.hidePrompt();
+        if (this.phaseSync.active) this.cancelPhaseSync();
+      }
+      this.currentRelay = relay;
+
+      if (mech.type === 'phase') {
+        if (this.phaseSync.active) {
+          this.hud.hidePrompt();
+          this.updatePhaseSync(dt, relay);
+          if (!p.alive) return;
+        } else {
+          this.hold = 0;
+          this.hud.setPrompt(
+            '按 [E] 启动相位同步',
+            `${relay.verb}${relay.name} // 游标进入绿色区间时按 E，连续成功 2 次`,
+            0,
+          );
+          if (this.ePressed) {
+            this.startPhaseSync(relay);
+            this.ePressed = false;
+          }
+        }
       } else {
-        this.hud.setPrompt(
-          `按住 [E] —— ${relay.verb}${relay.name}`,
-          `正在执行 // 剩余 ${(this.diff.holdTime * (1 - this.hold)).toFixed(1)} 秒`,
-          this.hold,
-        );
+        const scanBlocked = mech.type === 'scan' && this.pulse.active <= 0;
+        const held = !!this.keys.KeyE && !this.requireERelease && !scanBlocked && this.eCooldown <= 0;
+        if (held && !this.holdAudio) {
+          this.holdAudio = true;
+          this.audio.relayStart();
+        }
+        if (held) this.hold = Math.min(1, this.hold + dt / this.diff.holdTime);
+        else this.hold = Math.max(0, this.hold - dt * 1.5);
+
+        let title = `按住 [E] —— ${relay.verb}${relay.name}`;
+        let sub = `正在执行 // 剩余 ${(this.diff.holdTime * (1 - this.hold)).toFixed(1)} 秒`;
+        if (scanBlocked) {
+          title = '先按 [G] 发射扫描脉冲';
+          sub = '扫描窗口内按住 [E] 才能推进校准 // 8 秒';
+        } else if (mech.type === 'pressure') {
+          sub = `当前压力 ${relay.pressure} MPa // 必须按压力从高到低关闭`;
+        }
+        if (this.hold >= 1) {
+          this.hold = 0;
+          this.holdAudio = false;
+          this.completeRelay(relay);
+          this.hud.hidePrompt();
+        } else {
+          this.hud.setPrompt(title, sub, this.hold);
+        }
       }
     } else {
+      if (this.phaseSync.active) this.cancelPhaseSync();
       this.currentRelay = null;
       this.hold = Math.max(0, this.hold - dt * 2.5);
       this.holdAudio = false;
@@ -1385,33 +1627,152 @@ class Game {
     if (!this.wavesSpawned.has('initial') && (p.position.z < 19.2 || this.missionTime > 14)) {
       this.spawnWave('initial', [0, 1], this.level.messages.initial);
     }
-    if (this.wavesSpawned.has('initial') && this.wavesSpawned.has('relayA') === false && this.relayA) {
-      // handled in completeRelay
+    this.ePressed = false;
+  }
+
+  startPhaseSync(relay) {
+    this.currentRelay = relay;
+    this.hold = 0;
+    this.holdAudio = false;
+    this.phaseSync = {
+      active: true, relay, value: 0.08, dir: 1,
+      speed: this.diff.phaseSpeed, target: 0.5, width: this.diff.phaseWidth,
+      hits: 0, flash: 0,
+    };
+    this.newPhaseTarget();
+    this.audio.relayStart();
+    this.hud.toast('相位同步 // 游标进入绿色区间时按 E', 1.6);
+  }
+
+  newPhaseTarget() {
+    const ps = this.phaseSync;
+    const margin = ps.width / 2 + 0.08;
+    ps.target = margin + Math.random() * Math.max(0.01, 1 - margin * 2);
+  }
+
+  cancelPhaseSync() {
+    this.phaseSync.active = false;
+    this.phaseSync.relay = null;
+    this.phaseSync.hits = 0;
+  }
+
+  updatePhaseSync(dt, relay) {
+    const ps = this.phaseSync;
+    ps.value += ps.dir * ps.speed * dt;
+    if (ps.value >= 1) { ps.value = 1; ps.dir = -1; }
+    if (ps.value <= 0) { ps.value = 0; ps.dir = 1; }
+    if (ps.flash > 0) ps.flash = Math.max(0, ps.flash - dt);
+    if (!this.ePressed) return;
+    this.ePressed = false;
+
+    const error = Math.abs(ps.value - ps.target);
+    if (error <= ps.width / 2) {
+      ps.hits++;
+      this.audio.phaseLock();
+      this.hud.toast(`相位锁定 ${ps.hits}/2`, 1.0);
+      this.effects.impact(new THREE.Vector3(relay.pos.x, 1.65, relay.pos.z), new THREE.Vector3(0, 1, 0), 0x6fffea, 12);
+      if (ps.hits >= 2) {
+        const done = ps.relay;
+        this.cancelPhaseSync();
+        this.requireERelease = true;
+        this.completeRelay(done);
+        this.hud.hidePrompt();
+      } else {
+        ps.speed *= 1.06;
+        this.newPhaseTarget();
+      }
+    } else {
+      this.damagePlayer(8, null);
+      this.audio.phaseFail();
+      ps.hits = 0;
+      ps.flash = 0.25;
+      this.hud.toast('相位偏差 // 本座进度重置', 2);
+      this.effects.explosion(new THREE.Vector3(relay.pos.x, 1.5, relay.pos.z), 0x6fffea, 0.32);
+      this.newPhaseTarget();
     }
   }
 
   completeRelay(relay) {
     if (relay.active) return;
+    const mech = this.mechanic || {};
+
+    if (mech.type === 'pressure') {
+      const remaining = this.world.relays.filter((r) => !r.active);
+      const next = [...remaining].sort((a, b) => (b.pressure || 0) - (a.pressure || 0))[0];
+      if (next && relay !== next) {
+        this.hold = 0;
+        this.holdAudio = false;
+        this.requireERelease = true;
+        this.eCooldown = 0.7;
+        this.damagePlayer(12, null);
+        this.audio.impact(0);
+        this.effects.explosion(new THREE.Vector3(relay.pos.x, 1.4, relay.pos.z), 0xffb36b, 0.45);
+        this.hud.message(`压力未平衡！必须先关闭 ${next.name}（${next.pressure} MPa）。`, '指挥部', 4.5, true);
+        this.hud.toast('排压顺序错误 // 蒸汽反冲', 2.2);
+        return;
+      }
+    }
+    if (mech.type === 'scan' && this.pulse.active <= 0) {
+      this.hold = 0;
+      this.holdAudio = false;
+      this.hud.message('信标处于扫描盲区。先按 G 发射扫描脉冲，再在 8 秒窗口内按住 E 校准。', '指挥部', 4, true);
+      this.hud.toast('需要扫描脉冲 [G]', 1.6);
+      return;
+    }
+
     relay.activate();
     this.relaysDone = this.world.relays.filter((r) => r.active).length;
     this.hud.objectiveDone(relay.id);
     this.audio.relayComplete();
     this.music?.sting('relay');
     this.effects.explosion(new THREE.Vector3(relay.pos.x, 1.6, relay.pos.z), 0x5affb5, 0.7);
-    this.hud.message(`${relay.name}已上线。闸门锁定率 ${Math.round((this.relaysDone / 3) * 100)}%。`, '通讯', 5);
-    this.hud.toast(`${relay.name}在线 // ${this.relaysDone}/3`, 2.2);
+    this.hud.message(`${relay.name}${mech.type === 'pressure' ? '已排压' : '已上线'}。闸门锁定率 ${Math.round((this.relaysDone / 3) * 100)}%。`, '通讯', 5);
+    this.hud.toast(`${relay.name}${mech.type === 'pressure' ? '排压完成' : '在线'} // ${this.relaysDone}/3`, 2.2);
 
     if (relay.id === 'A') this.spawnWave('relayA', [2, 3], this.level.messages.waveA);
     if (relay.id === 'B') this.spawnWave('relayB', [4, 5], this.level.messages.waveB);
-    if (this.relaysDone >= 3) {
-      this.world.gate.open();
-      this.music?.sting('extract');
-      this.world.activateExtraction();
-      this.hud.extractionOpen();
-      this.hud.toast('撤离闸门已开启', 3);
-      this.hud.message('三座继电器全部在线。闸门已开——敌方精锐正在接近。立刻前往撤离平台。', '通讯', 8, true);
-      this.spawnWave('final', [6, 7], this.level.messages.final);
+    if (mech.type === 'thermal' && !this.thermal.started) this.startThermal();
+    if (this.relaysDone >= 3) this.handleAllRelays();
+  }
+
+  startThermal() {
+    this.thermal.started = true;
+    this.thermal.remaining = this.mechanic.window || 45;
+    this.thermal.overheated = false;
+    this.thermalDamageAcc = 0;
+    this.audio.radio();
+    this.hud.message(`热窗口启动：${this.thermal.remaining.toFixed(0)} 秒内关闭剩余阀门。超时炉温会失控。`, '指挥部', 5, true);
+    this.hud.toast(`热窗口 // ${this.thermal.remaining.toFixed(0)} 秒`, 2.2);
+  }
+
+  handleAllRelays() {
+    const mech = this.mechanic || {};
+    if (mech.type === 'uplink') {
+      this.startUplink();
+      return;
     }
+    if (mech.type === 'boss') {
+      this.startBossEncounter();
+      return;
+    }
+    this.completeMissionObjectives({ spawnFinal: true });
+  }
+
+  completeMissionObjectives({ spawnFinal = true } = {}) {
+    if (this.objectivesComplete) return;
+    this.objectivesComplete = true;
+    this.world.gate.open();
+    this.music?.sting('extract');
+    this.world.activateExtraction();
+    this.hud.extractionOpen();
+    this.hud.toast('撤离闸门已开启', 3);
+    if (spawnFinal) this.spawnWave('final', [6, 7], this.level.messages.final);
+    this.hud.message(
+      this.mechanic.type === 'boss'
+        ? '归零者已被清除。北门已经解锁，立刻前往撤离平台。'
+        : '三处目标全部完成。闸门已开——敌方精锐正在接近。立刻前往撤离平台。',
+      '通讯', 8, true,
+    );
   }
 
   spawnWave(name, indices, message) {
@@ -1429,7 +1790,7 @@ class Game {
       this.effects.explosion(new THREE.Vector3(d.pos.x, 0.8, d.pos.z), 0xff3b2e, 0.28);
       this.audio.radio();
     }
-    this.hud.message(message, '通讯', 5.5);
+    if (message) this.hud.message(message, '通讯', 5.5);
     this.hud.toast(name === 'final' ? '最终波次 // 撤离点争夺' : '敌军来袭', 1.8);
   }
 
@@ -1469,6 +1830,7 @@ class Game {
     this.missionTime += dt;
     if (!this.player.alive) {
       this.updateDeathCamera(dt);
+      this.updateAbility(dt);
       if (this.state === 'playing') {
         for (const e of this.enemies) e.update(dt, { player: this.player, enemies: this.enemies });
       }
@@ -1483,8 +1845,10 @@ class Game {
     }
 
     this.updatePlayer(dt);
+    this.updateAbility(dt);
     this.updateWeapon(dt);
     this.updateObjectives(dt);
+    this.updateMechanicState(dt);
     this.updateStory();
     this.combatCheck += dt;
     if (this.combatCheck > 0.4 && this.music) {
@@ -1566,7 +1930,18 @@ class Game {
           mag: this.weapon.mag, reserve: this.weapon.reserve,
           reloading: this.weapon.reloading, ads: this.weapon.ads,
         },
-        relays: this.world.relays.map((r) => ({ id: r.id, active: r.active })),
+        relays: this.world.relays.map((r) => ({ id: r.id, active: r.active, pressure: r.pressure })),
+        mechanic: this.mechanic,
+        pulse: { cooldown: this.pulse.cooldown, active: this.pulse.active },
+        phase: { active: this.phaseSync.active, hits: this.phaseSync.hits, value: this.phaseSync.value, target: this.phaseSync.target, width: this.phaseSync.width },
+        thermal: { ...this.thermal },
+        uplink: { ...this.uplink },
+        objectivesComplete: this.objectivesComplete,
+        boss: this.bossRef ? {
+          active: this.bossRef.active, alive: this.bossRef.alive, health: this.bossRef.health,
+          maxHealth: this.bossRef.maxHealth, shield: this.bossRef.shield, shieldUp: this.bossRef.shieldUp,
+          phase: this.bossRef.phase,
+        } : null,
         gateOpen: this.world.gate.isOpen,
         extractionActive: this.world.extractionActive,
         kills: this.kills,
@@ -1597,6 +1972,20 @@ class Game {
       },
       fire: () => this.fireWeapon(),
       reload: () => this.startReload(),
+      usePulse: () => this.usePulse(),
+      toggleFlashlight: () => this.toggleFlashlight(),
+      startPhase: (id) => {
+        const r = this.world.relays.find((x) => x.id === id);
+        if (r && !r.active) this.startPhaseSync(r);
+      },
+      lockPhase: () => {
+        if (!this.phaseSync.active) return false;
+        this.phaseSync.value = this.phaseSync.target;
+        this.ePressed = true;
+        return true;
+      },
+      setThermalRemaining: (v) => { this.thermal.remaining = Math.max(0, v); },
+      setUplinkRemaining: (v) => { this.uplink.remaining = Math.max(0, v); },
       setInvulnerable: (v) => { this.invulnerable = !!v; },
       damagePlayer: (n) => this.damagePlayer(n),
       completeRelay: (id) => {
@@ -1611,7 +2000,9 @@ class Game {
       },
       killAll: () => {
         for (const e of this.enemies) {
-          if (e.active && e.alive) e.takeDamage(9999, false, e.bodyPos(new THREE.Vector3()), new THREE.Vector3(1, 0, 0));
+          if (!e.active || !e.alive) continue;
+          if (e.isBoss) { e.shield = 0; e.shieldUp = false; }
+          e.takeDamage(9999, false, e.bodyPos(new THREE.Vector3()), new THREE.Vector3(1, 0, 0));
         }
       },
       getEnemy: (id) => {

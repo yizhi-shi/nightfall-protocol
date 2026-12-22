@@ -1937,6 +1937,7 @@ export class World {
     ]).map((r) => (r.pos ? r : { ...r, pos: new THREE.Vector3(r.x, 0, r.z) }));
     for (const d of data) {
       const r = new Relay(this, d.id, d.label, d.pos, d.face, d.name, d.type || 'relay', d.verb || '覆盖');
+      r.pressure = d.pressure;
       this.relays.push(r);
     }
   }

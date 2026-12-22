@@ -370,6 +370,39 @@ export class AudioSystem {
     this.noiseBurst(0.6, { type: 'bandpass', freq: 700, q: 1.5, gain: 0.08, decay: 0.55 });
   }
 
+  pulse() {
+    this.noiseBurst(0.6, { type: 'lowpass', freq: 180, gain: 0.3, decay: 0.5 });
+    this.noiseBurst(0.35, { type: 'bandpass', freq: 1900, q: 0.7, gain: 0.12, decay: 0.3 });
+    this.tone(880, 0.5, { type: 'sine', gain: 0.14, endFreq: 180 });
+    setTimeout(() => this.tone(1320, 0.22, { type: 'triangle', gain: 0.05, endFreq: 660 }), 80);
+  }
+
+  shieldHit() {
+    this.noiseBurst(0.08, { type: 'bandpass', freq: 2300, q: 2.2, gain: 0.14, decay: 0.06 });
+    this.tone(960, 0.1, { type: 'square', gain: 0.035, endFreq: 1180 });
+  }
+
+  shieldRestore() {
+    this.tone(146, 0.7, { type: 'sawtooth', gain: 0.1, endFreq: 292 });
+    this.tone(440, 0.55, { type: 'triangle', gain: 0.05, endFreq: 880, delay: 0.12 });
+    this.noiseBurst(0.5, { type: 'bandpass', freq: 1400, q: 1.4, gain: 0.1, decay: 0.4 });
+  }
+
+  phaseLock() {
+    this.tone(660, 0.12, { type: 'triangle', gain: 0.1, endFreq: 990 });
+    this.tone(1320, 0.16, { type: 'sine', gain: 0.05, delay: 0.04 });
+  }
+
+  phaseFail() {
+    this.noiseBurst(0.25, { type: 'bandpass', freq: 520, q: 1.8, gain: 0.26, decay: 0.2 });
+    this.tone(210, 0.28, { type: 'sawtooth', gain: 0.08, endFreq: 78 });
+  }
+
+  overheat() {
+    this.noiseBurst(1.2, { type: 'lowpass', freq: 240, gain: 0.28, decay: 1.0 });
+    this.tone(52, 1.2, { type: 'sawtooth', gain: 0.12, endFreq: 34 });
+  }
+
   relayComplete() {
     [330, 440, 554, 660].forEach((f, i) => this.tone(f, 0.8, { type: 'triangle', gain: 0.07, delay: i * 0.08 }));
     this.noiseBurst(0.4, { type: 'highpass', freq: 900, gain: 0.08, decay: 0.35 });

@@ -44,6 +44,25 @@ export class Hud {
       killfeed: $('#killfeed'),
       hostiles: $('#hostiles'),
       fps: $('#fps'),
+      opHud: $('#op-hud'),
+      opTitle: $('#op-title'),
+      opValue: $('#op-value'),
+      opFill: $('#op-fill'),
+      opHint: $('#op-hint'),
+      bossHud: $('#boss-hud'),
+      bossName: $('#boss-name'),
+      bossState: $('#boss-state'),
+      bossHpFill: $('#boss-hp-fill'),
+      bossShieldFill: $('#boss-shield-fill'),
+      phaseHud: $('#phase-hud'),
+      phaseHits: $('#phase-hits'),
+      phaseZone: $('#phase-zone'),
+      phaseCursor: $('#phase-cursor'),
+      abilityPanel: $('#ability-panel'),
+      abilityFill: $('#ability-fill'),
+      abilityState: $('#ability-state'),
+      lightState: $('#light-state'),
+      pauseRule: $('#pause-rule'),
       map: $('#minimap'),
       toast: $('#toast'),
       pauseTime: $('#pause-time'),
@@ -78,11 +97,106 @@ export class Hud {
     if (this.el.diffBadge) this.el.diffBadge.textContent = label;
   }
 
+  setPauseRule(text) {
+    if (this.el.pauseRule) this.el.pauseRule.textContent = `本关规则：${text || '无'}`;
+  }
+
+  showOperation({ title, value = '', ratio = 0, hint = '', hot = false } = {}) {
+    if (!this.el.opHud) return;
+    this.el.opHud.classList.add('visible');
+    this.el.opHud.classList.toggle('hot', !!hot);
+    if (this.el.opTitle) this.el.opTitle.textContent = title || '';
+    if (this.el.opValue) this.el.opValue.textContent = value;
+    if (this.el.opFill) this.el.opFill.style.width = `${Math.max(0, Math.min(1, ratio)) * 100}%`;
+    if (this.el.opHint) this.el.opHint.textContent = hint;
+  }
+
+  hideOperation() {
+    this.el.opHud?.classList.remove('visible', 'hot');
+  }
+
+  hideBoss() {
+    this.el.bossHud?.classList.remove('visible', 'shield-open');
+  }
+
+  updateMechanicHud(game) {
+    const mech = game.mechanic || {};
+    if (mech.type === 'pressure') {
+      const remaining = game.world.relays
+        .filter((r) => !r.active)
+        .sort((a, b) => (b.pressure || 0) - (a.pressure || 0));
+      this.showOperation({
+        title: '排压序列',
+        value: remaining.length ? remaining.map((r) => r.pressure).join(' → ') + ' MPa' : '压力平衡',
+        ratio: game.relaysDone / 3,
+        hint: remaining.length ? '必须按压力从高到低关闭 // 关错会触发蒸汽反冲' : '三座阀门已完成排压',
+      });
+      return;
+    }
+    if (mech.type === 'scan') {
+      if (game.pulse.active > 0) {
+        this.showOperation({
+          title: '扫描校准',
+          value: `${game.pulse.active.toFixed(1)}s 窗口`,
+          ratio: game.pulse.active / (game.pulse.scanTime || 8),
+          hint: '在扫描窗口内按住 E 校准信标',
+        });
+      } else {
+        this.hideOperation();
+      }
+      return;
+    }
+    if (mech.type === 'thermal') {
+      const t = game.thermal;
+      const windowSec = mech.window || 45;
+      if (game.objectivesComplete) {
+        this.showOperation({ title: '热窗口', value: '已泄压', ratio: 1, hint: '炉温回到安全线' });
+      } else if (!t.started) {
+        this.showOperation({ title: '热窗口', value: `${windowSec}s`, ratio: 1, hint: '关闭第一座阀门后启动 // 超时会持续灼伤' });
+      } else if (t.overheated) {
+        this.showOperation({ title: '炉温失控', value: '持续灼伤', ratio: 1, hint: '立即关闭剩余阀门停止灼伤', hot: true });
+      } else {
+        this.showOperation({
+          title: '热窗口',
+          value: `${t.remaining.toFixed(1)}s`,
+          ratio: t.remaining / windowSec,
+          hint: '窗口内关完三座阀门 // 超时炉温失控',
+          hot: t.remaining <= 10,
+        });
+      }
+      return;
+    }
+    if (mech.type === 'uplink') {
+      const u = game.uplink;
+      const duration = mech.duration || 25;
+      if (game.objectivesComplete) {
+        this.hideOperation();
+      } else if (u.active) {
+        this.showOperation({
+          title: '上行链路',
+          value: `${u.remaining.toFixed(1)}s`,
+          ratio: 1 - u.remaining / duration,
+          hint: '守住上行 // 完成前闸门不会开启',
+          hot: u.remaining <= 8,
+        });
+      } else {
+        this.showOperation({
+          title: '上行防守',
+          value: `${duration}s`,
+          ratio: 0,
+          hint: '接入三座控制台后开始上行 // 期间会有增援',
+        });
+      }
+      return;
+    }
+    this.hideOperation();
+  }
+
   setLevel(level, index = 0, total = 1) {
     if (!level) return;
     const pad = (n) => String(n).padStart(2, '0');
     if (this.el.missionKicker) {
-      this.el.missionKicker.textContent = `任务 ${pad(index + 1)} / ${pad(total)} · 夜幕行动`;
+      this.el.missionKicker.textContent = `任务 ${pad(index + 1)} / ${pad(total)} · 第二季`;
     }
     if (this.el.missionTitle) {
       this.el.missionTitle.innerHTML = `${level.name} <em>·</em> ${level.area}`;
@@ -241,6 +355,66 @@ export class Hud {
     this.el.timer.textContent = fmtTime(game.missionTime);
     this.el.hostiles.textContent = `敌人 ${game.aliveEnemies()}`;
 
+    // v2 pulse / light state
+    const pulse = game.pulse;
+    if (this.el.abilityPanel) {
+      const scanning = pulse.active > 0;
+      const cooling = !scanning && pulse.cooldown > 0;
+      this.el.abilityPanel.classList.toggle('active', scanning);
+      this.el.abilityPanel.classList.toggle('cooling', cooling);
+      let ratio = 1;
+      let label = '就绪';
+      if (scanning) {
+        ratio = 1;
+        label = `扫描 ${pulse.active.toFixed(1)}s`;
+      } else if (cooling) {
+        ratio = 1 - pulse.cooldown / pulse.cooldownMax;
+        label = `冷却 ${pulse.cooldown.toFixed(1)}s`;
+      }
+      if (this.el.abilityFill) this.el.abilityFill.style.width = `${Math.max(0, Math.min(1, ratio)) * 100}%`;
+      if (this.el.abilityState) this.el.abilityState.textContent = label;
+      if (this.el.lightState) {
+        this.el.lightState.textContent = game.flashlightOn ? '开启' : '关闭';
+        this.el.lightState.classList.toggle('off', !game.flashlightOn);
+      }
+    }
+
+    // v2 phase sync
+    const ps = game.phaseSync;
+    if (this.el.phaseHud) {
+      const showPhase = !!ps && ps.active;
+      this.el.phaseHud.classList.toggle('visible', showPhase);
+      if (showPhase) {
+        this.el.phaseZone.style.left = `${(ps.target - ps.width / 2) * 100}%`;
+        this.el.phaseZone.style.width = `${ps.width * 100}%`;
+        this.el.phaseCursor.style.left = `${ps.value * 100}%`;
+        this.el.phaseHits.textContent = `${ps.hits} / 2`;
+        this.el.phaseHud.classList.toggle('bad', ps.flash > 0);
+      } else {
+        this.el.phaseHud.classList.remove('bad');
+      }
+    }
+
+    // Boss HUD
+    const boss = game.bossRef;
+    const bossAlive = boss && boss.active && boss.alive;
+    if (this.el.bossHud) {
+      this.el.bossHud.classList.toggle('visible', !!bossAlive);
+      if (bossAlive) {
+        this.el.bossHpFill.style.width = `${Math.max(0, boss.health / boss.maxHealth) * 100}%`;
+        this.el.bossShieldFill.style.width = `${boss.shieldUp ? (boss.shield / boss.maxShield) * 100 : 0}%`;
+        this.el.bossState.textContent = boss.shieldUp
+          ? `护盾 ${Math.ceil(boss.shield)} // 按 G 破盾`
+          : `破盾窗口 ${boss.shieldDownTimer.toFixed(1)}s`;
+        this.el.bossState.classList.toggle('open', !boss.shieldUp);
+        this.el.bossHud.classList.toggle('shield-open', !boss.shieldUp);
+      }
+    }
+
+    // Mechanic HUD (phase gets its own overlay)
+    if (ps && ps.active) this.hideOperation();
+    else this.updateMechanicHud(game);
+
     // objective distances
     for (const r of this.world.relays) {
       const dist = this.el.objectives.querySelector(`[data-dist="${r.id}"]`);
@@ -388,7 +562,7 @@ export class Hud {
       const [x, y] = toMap(e.group.position.x, e.group.position.z);
       c.beginPath();
       c.arc(x, y, dist > 20 ? 2.2 : 3.2, 0, Math.PI * 2);
-      c.fillStyle = e.elite ? '#ff7a42' : '#ff4052';
+      c.fillStyle = e.type === 'boss' ? '#c59aff' : e.type === 'elite' ? '#ff7a42' : e.type === 'marksman' ? '#39d7ff' : e.type === 'skirmisher' ? '#ffae42' : '#ff4052';
       c.shadowColor = c.fillStyle; c.shadowBlur = 8;
       c.fill();
       c.shadowBlur = 0;
@@ -430,6 +604,7 @@ export class Hud {
     this.el.pauseKills.textContent = String(game.kills);
     this.el.pauseRelays.textContent = `${game.relaysDone} / 3`;
     if (this.el.pauseDiff) this.el.pauseDiff.textContent = game.diff.label;
+    if (this.el.pauseRule) this.el.pauseRule.textContent = `本关规则：${game.mechanic?.title || '无'} · ${game.mechanic?.rule || ''}`;
   }
 
   showEnd(win, game) {
